@@ -297,6 +297,12 @@ header h1 {
     font-family: 'SF Mono', Monaco, monospace;
 }
 
+.sens-feedback:not(:empty) {
+    margin-top: 8px;
+    font-size: 0.8rem;
+    color: var(--text-secondary);
+}
+
 .sens-row {
     display: flex;
     align-items: center;

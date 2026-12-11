@@ -21,7 +21,8 @@
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "freertos/event_groups.h"
+#include "freertos/queue.h"
+#include "freertos/semphr.h"
 
 #include "nvs_flash.h"
 #include "esp_mac.h"
@@ -33,12 +34,14 @@
 
 #include "led_strip.h"
 #include "esp_radar.h"
+#include "../../presence_link.h"
 #include "../../presence_radio.h"
 
 static const char *TAG = "recv_slave";
 
 /* Configuration */
 #define RADAR_BUFF_MAX_LEN              25
+#define CALIBRATION_TIMEOUT_MS          31000
 
 /* Sender's MAC address - used for CSI filtering */
 static const uint8_t CONFIG_CSI_SEND_MAC[] = {0x1a, 0x00, 0x00, 0x00, 0x00, 0x00};
@@ -61,43 +64,30 @@ static uint8_t g_master_mac[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
 
 static led_strip_handle_t g_led_strip = NULL;
 static esp_radar_handle_t g_radar_peer = NULL;
+static SemaphoreHandle_t g_settings_mutex;
+static QueueHandle_t g_command_queue;
+
+typedef struct {
+    uint8_t command;
+    presence_values_t values;
+} receiver_command_t;
 
 /* Detection state */
 typedef struct {
     float wander_buff[RADAR_BUFF_MAX_LEN];
     float jitter_buff[RADAR_BUFF_MAX_LEN];
     uint32_t buff_count;
-    float wander_threshold;
-    float jitter_threshold;
-    float wander_sensitivity;
-    float jitter_sensitivity;
-    bool room_status;      /* Someone present */
-    bool human_status;     /* Someone moving */
+    presence_values_t thresholds;
+    presence_values_t sensitivity;
     bool calibrating;
+    uint32_t calibration_start;
+    uint32_t calibration_first_sample;
+    float calibration_jitter_floor;
 } detection_state_t;
 
 static detection_state_t g_detect = {
-    .buff_count = 0,
-    .wander_threshold = 0.01f,    /* Non-zero default to avoid always-detect bug */
-    .jitter_threshold = 0.001f,   /* Non-zero default */
-    .wander_sensitivity = 0.15f,
-    .jitter_sensitivity = 0.20f,
-    .room_status = false,
-    .human_status = false,
-    .calibrating = false,
+    .sensitivity = { 0.15f, 0.20f },
 };
-
-/* ESP-NOW message structure for sending to master */
-typedef struct __attribute__((packed)) {
-    uint8_t msg_type;      /* 0x01 = detection result */
-    uint8_t node_id;       /* Slave node ID (1 or 2) */
-    uint8_t room_status;   /* 1 = someone present */
-    uint8_t human_status;  /* 1 = someone moving */
-    float wander;          /* Raw wander value */
-    float jitter;          /* Raw jitter value */
-    int8_t rssi;           /* Signal strength */
-    uint32_t timestamp;    /* Local timestamp */
-} slave_report_t;
 
 /* Build with CONFIG_SLAVE_NODE_ID=1 for RX2 or =2 for RX3. */
 #ifdef CONFIG_SLAVE_NODE_ID
@@ -181,59 +171,21 @@ static float median(const float *array, size_t len)
     return result;
 }
 
-/* NVS Storage - persist calibration and sensitivity across power cycles */
-#define NVS_NAMESPACE "presence"
-
-static void nvs_save_settings(void)
-{
-    nvs_handle_t handle;
-    esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &handle);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to open NVS: %s", esp_err_to_name(err));
-        return;
-    }
-    
-    /* Save thresholds */
-    nvs_set_blob(handle, "wander_th", &g_detect.wander_threshold, sizeof(float));
-    nvs_set_blob(handle, "jitter_th", &g_detect.jitter_threshold, sizeof(float));
-    
-    /* Save sensitivity */
-    nvs_set_blob(handle, "wander_sens", &g_detect.wander_sensitivity, sizeof(float));
-    nvs_set_blob(handle, "jitter_sens", &g_detect.jitter_sensitivity, sizeof(float));
-    
-    nvs_commit(handle);
-    nvs_close(handle);
-    
-    ESP_LOGI(TAG, "Settings saved to NVS");
-}
-
 static void nvs_load_settings(void)
 {
     nvs_handle_t handle;
-    esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READONLY, &handle);
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "No saved settings found, using defaults");
+    if (nvs_open("presence", NVS_READONLY, &handle) != ESP_OK) {
+        ESP_LOGI(TAG, "No saved settings found, using defaults");
         return;
     }
-    
-    size_t len = sizeof(float);
-    
-    /* Load thresholds */
-    nvs_get_blob(handle, "wander_th", &g_detect.wander_threshold, &len);
-    len = sizeof(float);
-    nvs_get_blob(handle, "jitter_th", &g_detect.jitter_threshold, &len);
-    
-    /* Load sensitivity */
-    len = sizeof(float);
-    nvs_get_blob(handle, "wander_sens", &g_detect.wander_sensitivity, &len);
-    len = sizeof(float);
-    nvs_get_blob(handle, "jitter_sens", &g_detect.jitter_sensitivity, &len);
-    
+
+    presence_values_t sensitivity = g_detect.sensitivity;
+    presence_load_values(handle, "sensitivity", "wander_sens", "jitter_sens", &sensitivity);
+    if (presence_valid_sensitivity(sensitivity)) {
+        g_detect.sensitivity = sensitivity;
+    }
+    presence_load_values(handle, "thresholds", "wander_th", "jitter_th", &g_detect.thresholds);
     nvs_close(handle);
-    
-    ESP_LOGI(TAG, "Settings loaded: wander_th=%.6f, jitter_th=%.6f, w_sens=%.2f, j_sens=%.2f",
-             g_detect.wander_threshold, g_detect.jitter_threshold,
-             g_detect.wander_sensitivity, g_detect.jitter_sensitivity);
 }
 
 /**
@@ -276,7 +228,7 @@ static void led_update_status(bool room_status, bool human_status, bool calibrat
             led_strip_set_pixel(g_led_strip, 0, 0, 0, 0);
         }
         blink = !blink;
-    } else if (room_status) {
+    } else if (room_status || human_status) {
         if (human_status) {
             /* Green = someone moving */
             led_strip_set_pixel(g_led_strip, 0, 0, 255, 0);
@@ -295,20 +247,23 @@ static void led_update_status(bool room_status, bool human_status, bool calibrat
 /**
  * @brief Send detection result to master
  */
-static void send_result_to_master(float wander, float jitter, int8_t rssi)
+static void send_result_to_master(float wander, float jitter, bool room, bool motion,
+                                  presence_values_t sensitivity, uint32_t now)
 {
-    slave_report_t report = {
-        .msg_type = 0x01,
-        .node_id = g_node_id,
-        .room_status = g_detect.room_status ? 1 : 0,
-        .human_status = g_detect.human_status ? 1 : 0,
-        .wander = wander,
-        .jitter = jitter,
-        .rssi = rssi,
-        .timestamp = esp_log_timestamp(),
+    presence_settings_report_t report = {
+        .status = {
+            .msg_type = PRESENCE_REPORT,
+            .node_id = g_node_id,
+            .room_status = room,
+            .human_status = motion,
+            .wander = wander,
+            .jitter = jitter,
+            .timestamp = now,
+        },
+        .sensitivity = sensitivity,
     };
-    
-    esp_err_t ret = esp_now_send(g_master_mac, (uint8_t *)&report, sizeof(report));
+
+    esp_err_t ret = esp_now_send(g_master_mac, (const uint8_t *)&report, sizeof(report));
     if (ret != ESP_OK) {
         ESP_LOGW(TAG, "Failed to send report to master: %s", esp_err_to_name(ret));
     }
@@ -319,67 +274,42 @@ static void send_result_to_master(float wander, float jitter, int8_t rssi)
  */
 static void wifi_radar_cb(void *ctx, const wifi_radar_info_t *info)
 {
-    static uint32_t s_last_send_time = 0;
-    uint32_t buff_max_size = 5;
-    uint32_t buff_outliers_num = 2;
-    
-    /* Store in circular buffer */
+    static uint32_t last_send_time;
+    if (!isfinite(info->waveform_wander) || !isfinite(info->waveform_jitter)) {
+        return;
+    }
+
+    xSemaphoreTake(g_settings_mutex, portMAX_DELAY);
     g_detect.wander_buff[g_detect.buff_count % RADAR_BUFF_MAX_LEN] = info->waveform_wander;
     g_detect.jitter_buff[g_detect.buff_count % RADAR_BUFF_MAX_LEN] = info->waveform_jitter;
     g_detect.buff_count++;
-    
-    if (g_detect.buff_count < buff_max_size) {
-        return;
-    }
-    
-    /* Calculate smoothed values */
-    float wander_average = trimmean(g_detect.wander_buff, RADAR_BUFF_MAX_LEN, 0.5f);
-    float jitter_median = median(g_detect.jitter_buff, RADAR_BUFF_MAX_LEN);
-    
-    /* Count detections in window */
-    uint32_t someone_count = 0;
-    uint32_t move_count = 0;
-    
-    /* Only detect if threshold is positive (calibrated) */
-    bool has_valid_threshold = (g_detect.wander_threshold > 0.0001f);
-    
-    for (uint32_t i = 0; i < buff_max_size; i++) {
-        if (has_valid_threshold && 
-            wander_average * g_detect.wander_sensitivity > g_detect.wander_threshold) {
-            someone_count++;
-        }
-        
-        uint32_t index = (g_detect.buff_count - 1 - i) % RADAR_BUFF_MAX_LEN;
-        if (g_detect.jitter_threshold > 0.0001f &&
-            (g_detect.jitter_buff[index] * g_detect.jitter_sensitivity > g_detect.jitter_threshold
-            || (g_detect.jitter_buff[index] * g_detect.jitter_sensitivity > jitter_median 
-                && g_detect.jitter_buff[index] > 0.0002f))) {
-            move_count++;
-        }
-    }
-    
-    /* Update status */
-    g_detect.room_status = has_valid_threshold && (someone_count >= 1);
-    g_detect.human_status = (g_detect.jitter_threshold > 0.0001f) && (move_count >= buff_outliers_num);
-    
-    /* Skip processing during calibration */
-    if (g_detect.calibrating) {
-        led_update_status(false, false, true);
-        return;
-    }
-    
-    /* Update LED */
-    led_update_status(g_detect.room_status, g_detect.human_status, false);
-    
-    /* Send to master at ~10Hz */
+
+    size_t sample_count = g_detect.buff_count < RADAR_BUFF_MAX_LEN ?
+                          g_detect.buff_count : RADAR_BUFF_MAX_LEN;
     uint32_t now = esp_log_timestamp();
-    if (now - s_last_send_time >= 100) {
-        send_result_to_master(wander_average, jitter_median, 0);
-        s_last_send_time = now;
-        
-        ESP_LOGI(TAG, "Room: %d, Moving: %d, Wander: %.6f, Jitter: %.6f",
-                 g_detect.room_status, g_detect.human_status, wander_average, jitter_median);
+    if (sample_count < 5 || now - last_send_time < 100) {
+        xSemaphoreGive(g_settings_mutex);
+        return;
     }
+    last_send_time = now;
+
+    float wander = trimmean(g_detect.wander_buff, sample_count, 0.5f);
+    float jitter = median(g_detect.jitter_buff, sample_count);
+
+    presence_values_t sensitivity = g_detect.sensitivity;
+    presence_values_t thresholds = g_detect.thresholds;
+    bool calibrating = g_detect.calibrating;
+    if (calibrating && g_detect.buff_count - g_detect.calibration_first_sample >= RADAR_BUFF_MAX_LEN) {
+        g_detect.calibration_jitter_floor = fmaxf(g_detect.calibration_jitter_floor, jitter);
+    }
+    xSemaphoreGive(g_settings_mutex);
+
+    bool room = !calibrating && presence_above_threshold(wander, sensitivity.wander, thresholds.wander);
+    bool motion = !calibrating && presence_above_threshold(jitter, sensitivity.jitter, thresholds.jitter);
+
+    led_update_status(room, motion, calibrating);
+    send_result_to_master(wander, jitter, room, motion, sensitivity, now);
+    ESP_LOGD(TAG, "Room: %d, Moving: %d, Wander: %.6f, Jitter: %.6f", room, motion, wander, jitter);
 }
 
 static void wifi_radar_cb_ex(void *ctx, const uint8_t mac[6], const wifi_radar_info_t *info)
@@ -398,60 +328,116 @@ static void espnow_recv_cb(const esp_now_recv_info_t *recv_info, const uint8_t *
         return;
     }
 
-    /* Command codes occupy 0x10-0x1F. */
-    uint8_t cmd = data[0];
-    
-    /* Skip if not a command (commands are 0x10-0x1F) */
-    if (cmd < 0x10 || cmd > 0x1F) {
-        return;  /* Silently ignore non-command packets (likely CSI data) */
-    }
-    
-    /* Log who sent this command */
-    ESP_LOGI(TAG, "Received command 0x%02x from " MACSTR, cmd, MAC2STR(recv_info->src_addr));
-    
-    switch (cmd) {
-        case 0x10:  /* Start calibration */
-            ESP_LOGI(TAG, "Starting calibration...");
-            g_detect.calibrating = true;
-            esp_radar_train_start_ex(g_radar_peer);
-            break;
-            
-        case 0x11:  /* Stop calibration */
-            ESP_LOGI(TAG, "Stopping calibration...");
-            esp_radar_train_stop_ex(g_radar_peer, &g_detect.wander_threshold, &g_detect.jitter_threshold);
-            g_detect.calibrating = false;
-            ESP_LOGI(TAG, "Calibration complete: wander_th=%.6f, jitter_th=%.6f",
-                     g_detect.wander_threshold, g_detect.jitter_threshold);
-            nvs_save_settings();  /* Save to NVS */
-            break;
-            
-        case 0x12:  /* Set thresholds */
-            if (len >= 9) {
-                memcpy(&g_detect.wander_threshold, data + 1, 4);
-                memcpy(&g_detect.jitter_threshold, data + 5, 4);
-                ESP_LOGI(TAG, "Thresholds updated: wander=%.6f, jitter=%.6f",
-                         g_detect.wander_threshold, g_detect.jitter_threshold);
+    receiver_command_t command = { .command = data[0] };
+    switch (command.command) {
+        case PRESENCE_CALIBRATE_START:
+        case PRESENCE_CALIBRATE_STOP:
+            if (len != 1) {
+                return;
             }
             break;
-        
-        case 0x13:  /* Set sensitivity - format: [cmd][node_id][wander_sens(4)][jitter_sens(4)] */
-            if (len >= 10) {
-                uint8_t target_node = data[1];
-                if (target_node == g_node_id) {
-                    memcpy(&g_detect.wander_sensitivity, data + 2, 4);
-                    memcpy(&g_detect.jitter_sensitivity, data + 6, 4);
-                    ESP_LOGI(TAG, "Sensitivity updated: wander=%.3f, jitter=%.3f",
-                             g_detect.wander_sensitivity, g_detect.jitter_sensitivity);
-                    nvs_save_settings();  /* Save to NVS */
-                } else {
-                    ESP_LOGD(TAG, "Sensitivity command for node %d, I am node %d, ignoring",
-                             target_node, g_node_id);
-                }
+        case PRESENCE_SET_THRESHOLDS:
+            if (len != 1 + sizeof(command.values)) {
+                return;
+            }
+            memcpy(&command.values, data + 1, sizeof(command.values));
+            if (!presence_valid_thresholds(command.values)) {
+                return;
             }
             break;
-            
+        case PRESENCE_SET_SENSITIVITY:
+            if (len != sizeof(presence_sensitivity_command_t) || data[1] != g_node_id) {
+                return;
+            }
+            memcpy(&command.values, data + 2, sizeof(command.values));
+            if (!presence_valid_sensitivity(command.values)) {
+                return;
+            }
+            break;
         default:
-            ESP_LOGD(TAG, "Unknown command in valid range: 0x%02x", cmd);
+            return;
+    }
+
+    /* Keep flash writes and radar training out of the Wi-Fi task. */
+    if (xQueueSend(g_command_queue, &command, 0) != pdTRUE) {
+        ESP_LOGW(TAG, "Receiver command queue full");
+    }
+}
+
+static void stop_calibration(void)
+{
+    if (!g_detect.calibrating) {
+        return;
+    }
+
+    presence_values_t thresholds;
+    esp_err_t err = esp_radar_train_stop_ex(g_radar_peer, &thresholds.wander, &thresholds.jitter);
+    if (err == ESP_OK) {
+        xSemaphoreTake(g_settings_mutex, portMAX_DELAY);
+        thresholds.jitter = fmaxf(thresholds.jitter, g_detect.calibration_jitter_floor);
+        xSemaphoreGive(g_settings_mutex);
+        err = presence_valid_thresholds(thresholds) ? presence_save_values("thresholds", thresholds)
+                                                     : ESP_ERR_INVALID_STATE;
+    }
+
+    xSemaphoreTake(g_settings_mutex, portMAX_DELAY);
+    if (err == ESP_OK) {
+        g_detect.thresholds = thresholds;
+    }
+    g_detect.calibrating = false;
+    xSemaphoreGive(g_settings_mutex);
+
+    if (err == ESP_OK) {
+        ESP_LOGI(TAG, "Calibration complete: wander_th=%.6f, jitter_th=%.6f",
+                 thresholds.wander, thresholds.jitter);
+    } else {
+        ESP_LOGW(TAG, "Calibration failed: %s", esp_err_to_name(err));
+    }
+}
+
+static void handle_receiver_command(receiver_command_t command)
+{
+    switch (command.command) {
+        case PRESENCE_CALIBRATE_START:
+            if (!g_detect.calibrating) {
+                esp_err_t err = esp_radar_train_start_ex(g_radar_peer);
+                if (err != ESP_OK) {
+                    ESP_LOGW(TAG, "Could not start calibration: %s", esp_err_to_name(err));
+                    return;
+                }
+                xSemaphoreTake(g_settings_mutex, portMAX_DELAY);
+                g_detect.calibrating = true;
+                g_detect.calibration_start = esp_log_timestamp();
+                g_detect.calibration_first_sample = g_detect.buff_count;
+                g_detect.calibration_jitter_floor = 0.0f;
+                xSemaphoreGive(g_settings_mutex);
+                ESP_LOGI(TAG, "Starting calibration");
+            }
+            break;
+        case PRESENCE_CALIBRATE_STOP:
+            stop_calibration();
+            break;
+        case PRESENCE_SET_THRESHOLDS:
+            xSemaphoreTake(g_settings_mutex, portMAX_DELAY);
+            g_detect.thresholds = command.values;
+            xSemaphoreGive(g_settings_mutex);
+            break;
+        case PRESENCE_SET_SENSITIVITY:
+            if (command.values.wander == g_detect.sensitivity.wander &&
+                command.values.jitter == g_detect.sensitivity.jitter) {
+                return;
+            }
+            esp_err_t err = presence_save_values("sensitivity", command.values);
+            if (err != ESP_OK) {
+                ESP_LOGW(TAG, "Could not save sensitivity: %s", esp_err_to_name(err));
+                return;
+            }
+
+            xSemaphoreTake(g_settings_mutex, portMAX_DELAY);
+            g_detect.sensitivity = command.values;
+            xSemaphoreGive(g_settings_mutex);
+            ESP_LOGI(TAG, "Sensitivity updated: wander=%.3f, jitter=%.3f",
+                     command.values.wander, command.values.jitter);
             break;
     }
 }
@@ -501,7 +487,7 @@ static void wifi_radar_init(void)
     }
     
     /* Register receive callback */
-    esp_now_register_recv_cb(espnow_recv_cb);
+    ESP_ERROR_CHECK(esp_now_register_recv_cb(espnow_recv_cb));
 }
 
 void app_main(void)
@@ -517,6 +503,10 @@ void app_main(void)
     /* Load saved calibration and sensitivity settings */
     nvs_load_settings();
     
+    g_settings_mutex = xSemaphoreCreateMutex();
+    g_command_queue = xQueueCreate(8, sizeof(receiver_command_t));
+    ESP_ERROR_CHECK(g_settings_mutex && g_command_queue ? ESP_OK : ESP_ERR_NO_MEM);
+
     /* Initialize LED */
     led_init();
     
@@ -537,9 +527,9 @@ void app_main(void)
     ESP_LOGI(TAG, "Node ID: %d", g_node_id);
     ESP_LOGI(TAG, "Sender MAC filter: " MACSTR, MAC2STR(CONFIG_CSI_SEND_MAC));
     ESP_LOGI(TAG, "Thresholds: wander=%.6f, jitter=%.6f", 
-             g_detect.wander_threshold, g_detect.jitter_threshold);
+             g_detect.thresholds.wander, g_detect.thresholds.jitter);
     ESP_LOGI(TAG, "Sensitivity: wander=%.3f, jitter=%.3f",
-             g_detect.wander_sensitivity, g_detect.jitter_sensitivity);
+             g_detect.sensitivity.wander, g_detect.sensitivity.jitter);
     
     /* Initialize WiFi radar */
     wifi_radar_init();
@@ -549,8 +539,14 @@ void app_main(void)
     
     ESP_LOGI(TAG, "Slave receiver started, waiting for CSI data...");
     
-    /* Main task just keeps running, all work is done in callbacks */
     while (1) {
-        vTaskDelay(pdMS_TO_TICKS(1000));
+        receiver_command_t command;
+        if (xQueueReceive(g_command_queue, &command, pdMS_TO_TICKS(250)) == pdTRUE) {
+            handle_receiver_command(command);
+        }
+        if (g_detect.calibrating &&
+            esp_log_timestamp() - g_detect.calibration_start >= CALIBRATION_TIMEOUT_MS) {
+            stop_calibration();
+        }
     }
 }

@@ -7,6 +7,7 @@
 // State
 let ws = null;
 let isCalibrating = false;
+const editedSensitivity = new Set();
 
 // DOM Elements
 const statusPanel = document.querySelector('.status-panel');
@@ -34,12 +35,14 @@ function initSliderListeners() {
         
         if (wSlider && wVal) {
             wSlider.addEventListener('input', () => {
-                wVal.textContent = parseFloat(wSlider.value).toFixed(2);
+                editedSensitivity.add(i);
+                wVal.textContent = Number(wSlider.value).toFixed(3);
             });
         }
         if (jSlider && jVal) {
             jSlider.addEventListener('input', () => {
-                jVal.textContent = parseFloat(jSlider.value).toFixed(2);
+                editedSensitivity.add(i);
+                jVal.textContent = Number(jSlider.value).toFixed(3);
             });
         }
     }
@@ -136,10 +139,8 @@ function updateLinkCard(index, link) {
     const jitter = document.getElementById(`link${index}Jitter`);
     const bar = document.getElementById(`link${index}Bar`);
     
-    // Per-link sensitivity current display (read-only, only for link 0)
-    const wCurrent = document.getElementById(`link${index}WCurrent`);
-    const jCurrent = document.getElementById(`link${index}JCurrent`);
-    
+    updateSensitivity(index, link.w_sens, link.j_sens);
+
     if (link.active) {
         card.classList.add('active');
         card.classList.remove('inactive');
@@ -158,14 +159,6 @@ function updateLinkCard(index, link) {
         wander.textContent = link.wander.toFixed(4);
         jitter.textContent = link.jitter.toFixed(6);
         
-        // Update current sensitivity display (from server, only for link 0)
-        if (wCurrent && link.w_sens !== undefined) {
-            wCurrent.textContent = link.w_sens.toFixed(2);
-        }
-        if (jCurrent && link.j_sens !== undefined) {
-            jCurrent.textContent = link.j_sens.toFixed(2);
-        }
-        
         // Bar represents signal activity
         const barWidth = Math.min(100, link.wander * 1000);
         bar.style.width = `${barWidth}%`;
@@ -177,53 +170,66 @@ function updateLinkCard(index, link) {
         wander.textContent = '--';
         jitter.textContent = '--';
         bar.style.width = '0%';
-        
-        if (wCurrent) wCurrent.textContent = '--';
-        if (jCurrent) jCurrent.textContent = '--';
     }
 }
 
-// Per-link sensitivity apply
+function updateSensitivity(index, wander, jitter) {
+    for (const [axis, value] of [['W', wander], ['J', jitter]]) {
+        const known = Number.isFinite(value);
+        const current = document.getElementById(`link${index}${axis}Current`);
+        current.textContent = known ? value.toFixed(3) : '--';
+
+        if (known && !editedSensitivity.has(index)) {
+            const slider = document.getElementById(`link${index}${axis}Sens`);
+            slider.value = value;
+            document.getElementById(`link${index}${axis}Val`).textContent = Number(slider.value).toFixed(3);
+        }
+    }
+}
+
 async function applyLinkSensitivity(linkIndex) {
     const wSlider = document.getElementById(`link${linkIndex}WSens`);
     const jSlider = document.getElementById(`link${linkIndex}JSens`);
-    const btn = document.querySelector(`#link${linkIndex} .btn-sm`);
-    
-    if (!wSlider || !jSlider) return;
-    
-    const wander = parseFloat(wSlider.value);
-    const jitter = parseFloat(jSlider.value);
-    
+    const btn = document.querySelector(`#link${linkIndex} .btn-apply`);
+    const feedback = document.querySelector(`#link${linkIndex} .sens-feedback`);
+    if (btn.disabled) return;
+
+    editedSensitivity.add(linkIndex);
+    btn.disabled = true;
+    wSlider.disabled = true;
+    jSlider.disabled = true;
+    btn.textContent = 'Applying…';
+    feedback.textContent = '';
+
     try {
         const response = await fetch('/api/sensitivity', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 link: linkIndex,
-                wander_sens: wander,
-                jitter_sens: jitter
+                wander_sens: Number(wSlider.value),
+                jitter_sens: Number(jSlider.value)
             })
         });
+        if (!response.ok) throw new Error(await response.text());
         const result = await response.json();
-        console.log(`Link ${linkIndex} sensitivity updated:`, result);
-        
-        // Visual feedback
-        if (btn) {
-            btn.textContent = '✓ OK';
-            btn.classList.add('success');
-            setTimeout(() => {
-                btn.textContent = 'Apply';
-                btn.classList.remove('success');
-            }, 1500);
-        }
+        editedSensitivity.delete(linkIndex);
+        updateSensitivity(linkIndex, result.wander_sens, result.jitter_sens);
+        btn.textContent = 'Applied';
+        btn.classList.add('success');
+        setTimeout(() => {
+            btn.textContent = 'Apply';
+            btn.classList.remove('success');
+            btn.disabled = false;
+        }, 1500);
     } catch (e) {
         console.error(`Failed to update link ${linkIndex} sensitivity:`, e);
-        if (btn) {
-            btn.textContent = '✗ Fail';
-            setTimeout(() => {
-                btn.textContent = 'Apply';
-            }, 1500);
-        }
+        feedback.textContent = e.message || 'Could not apply sensitivity. Try again.';
+        btn.textContent = 'Apply';
+        btn.disabled = false;
+    } finally {
+        wSlider.disabled = false;
+        jSlider.disabled = false;
     }
 }
 

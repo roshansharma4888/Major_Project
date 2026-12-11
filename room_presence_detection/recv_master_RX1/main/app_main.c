@@ -39,6 +39,7 @@
 
 #include "led_strip.h"
 #include "esp_radar.h"
+#include "../../presence_link.h"
 #include "../../presence_radio.h"
 
 static const char *TAG = "recv_master";
@@ -57,6 +58,7 @@ extern const uint8_t app_js_end[] asm("_binary_app_js_end");
 #define CONFIG_AP_MAX_CONN              4
 #define RADAR_BUFF_MAX_LEN              25
 #define MAX_SLAVE_NODES                 2
+#define STATUS_JSON_SIZE                768
 #define LINK_TIMEOUT_MS                 3000  /* Consider link dead after 3s */
 
 /* Sender's MAC address - used for CSI filtering */
@@ -83,16 +85,16 @@ static esp_radar_handle_t g_radar_peer = NULL;
 /* Per-link status and sensitivity */
 typedef struct {
     bool active;
-    bool room_status;       /* Recalculated by master based on sensitivity */
-    bool human_status;      /* Recalculated by master based on sensitivity */
+    bool room_status;
+    bool human_status;
     float wander;           /* Raw value from sensor */
     float jitter;           /* Raw value from sensor */
     int8_t rssi;
     uint32_t last_update;
     
     /* Per-link sensitivity (independently adjustable) */
-    float wander_sensitivity;
-    float jitter_sensitivity;
+    bool settings_known;
+    presence_values_t sensitivity;
 } link_status_t;
 
 /* Global detection state */
@@ -102,9 +104,8 @@ typedef struct {
     float jitter_buff[RADAR_BUFF_MAX_LEN];
     uint32_t buff_count;
     
-    /* Global thresholds (from calibration) */
-    float wander_threshold;
-    float jitter_threshold;
+    /* Local thresholds from empty-room calibration */
+    presence_values_t thresholds;
     
     /* Per-link status */
     link_status_t links[3];  /* 0=local, 1=slave1, 2=slave2 */
@@ -117,35 +118,21 @@ typedef struct {
     bool calibrating;
     uint32_t calibration_start_time;
     uint32_t calibration_duration_ms;
+    uint32_t calibration_first_sample;
+    float calibration_jitter_floor;
 } master_state_t;
 
 static master_state_t g_state = {
     .buff_count = 0,
-    .wander_threshold = 0.0f,
-    .jitter_threshold = 0.0003f,
     .room_status = false,
     .human_status = false,
     .calibrating = false,
     .calibration_start_time = 0,
     .calibration_duration_ms = 30000,
     .links = {
-        { .wander_sensitivity = 0.15f, .jitter_sensitivity = 0.20f },  /* Link 0 (local) */
-        { .wander_sensitivity = 0.15f, .jitter_sensitivity = 0.20f },  /* Link 1 (slave1) */
-        { .wander_sensitivity = 0.15f, .jitter_sensitivity = 0.20f },  /* Link 2 (slave2) */
+        { .settings_known = true, .sensitivity = { 0.15f, 0.20f } },
     },
 };
-
-/* ESP-NOW message from slave */
-typedef struct __attribute__((packed)) {
-    uint8_t msg_type;
-    uint8_t node_id;
-    uint8_t room_status;
-    uint8_t human_status;
-    float wander;
-    float jitter;
-    int8_t rssi;
-    uint32_t timestamp;
-} slave_report_t;
 
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
 #define ESP_IF_WIFI_STA ESP_MAC_WIFI_STA
@@ -203,74 +190,24 @@ static float median(const float *array, size_t len)
     return result;
 }
 
-/* NVS Storage - persist calibration and sensitivity across power cycles */
-#define NVS_NAMESPACE "presence"
-
-static void nvs_save_settings(void)
-{
-    nvs_handle_t handle;
-    esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &handle);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to open NVS: %s", esp_err_to_name(err));
-        return;
-    }
-    
-    /* Save thresholds */
-    nvs_set_blob(handle, "wander_th", &g_state.wander_threshold, sizeof(float));
-    nvs_set_blob(handle, "jitter_th", &g_state.jitter_threshold, sizeof(float));
-    
-    /* Save sensitivity for all links */
-    nvs_set_blob(handle, "link0_w_sens", &g_state.links[0].wander_sensitivity, sizeof(float));
-    nvs_set_blob(handle, "link0_j_sens", &g_state.links[0].jitter_sensitivity, sizeof(float));
-    nvs_set_blob(handle, "link1_w_sens", &g_state.links[1].wander_sensitivity, sizeof(float));
-    nvs_set_blob(handle, "link1_j_sens", &g_state.links[1].jitter_sensitivity, sizeof(float));
-    nvs_set_blob(handle, "link2_w_sens", &g_state.links[2].wander_sensitivity, sizeof(float));
-    nvs_set_blob(handle, "link2_j_sens", &g_state.links[2].jitter_sensitivity, sizeof(float));
-    
-    nvs_commit(handle);
-    nvs_close(handle);
-    
-    ESP_LOGI(TAG, "Settings saved to NVS");
-}
-
 static void nvs_load_settings(void)
 {
     nvs_handle_t handle;
-    esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READONLY, &handle);
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "No saved settings found, using defaults");
+    if (nvs_open("presence", NVS_READONLY, &handle) != ESP_OK) {
+        ESP_LOGI(TAG, "No saved settings found, using defaults");
         return;
     }
-    
-    size_t len = sizeof(float);
-    
-    /* Load thresholds */
-    nvs_get_blob(handle, "wander_th", &g_state.wander_threshold, &len);
-    len = sizeof(float);
-    nvs_get_blob(handle, "jitter_th", &g_state.jitter_threshold, &len);
-    
-    /* Load sensitivity for all links */
-    len = sizeof(float);
-    nvs_get_blob(handle, "link0_w_sens", &g_state.links[0].wander_sensitivity, &len);
-    len = sizeof(float);
-    nvs_get_blob(handle, "link0_j_sens", &g_state.links[0].jitter_sensitivity, &len);
-    len = sizeof(float);
-    nvs_get_blob(handle, "link1_w_sens", &g_state.links[1].wander_sensitivity, &len);
-    len = sizeof(float);
-    nvs_get_blob(handle, "link1_j_sens", &g_state.links[1].jitter_sensitivity, &len);
-    len = sizeof(float);
-    nvs_get_blob(handle, "link2_w_sens", &g_state.links[2].wander_sensitivity, &len);
-    len = sizeof(float);
-    nvs_get_blob(handle, "link2_j_sens", &g_state.links[2].jitter_sensitivity, &len);
-    
+
+    presence_values_t sensitivity = g_state.links[0].sensitivity;
+    presence_load_values(handle, "sensitivity", "link0_w_sens", "link0_j_sens", &sensitivity);
+    if (presence_valid_sensitivity(sensitivity)) {
+        g_state.links[0].sensitivity = sensitivity;
+    }
+    presence_load_values(handle, "thresholds", "wander_th", "jitter_th", &g_state.thresholds);
     nvs_close(handle);
-    
-    ESP_LOGI(TAG, "Settings loaded from NVS: wander_th=%.6f, jitter_th=%.6f",
-             g_state.wander_threshold, g_state.jitter_threshold);
-    ESP_LOGI(TAG, "Link sensitivities: [0]%.2f/%.2f [1]%.2f/%.2f [2]%.2f/%.2f",
-             g_state.links[0].wander_sensitivity, g_state.links[0].jitter_sensitivity,
-             g_state.links[1].wander_sensitivity, g_state.links[1].jitter_sensitivity,
-             g_state.links[2].wander_sensitivity, g_state.links[2].jitter_sensitivity);
+
+    ESP_LOGI(TAG, "Settings loaded: wander_th=%.6f, jitter_th=%.6f",
+             g_state.thresholds.wander, g_state.thresholds.jitter);
 }
 
 /* LED functions */
@@ -290,16 +227,16 @@ static esp_err_t led_init(void)
     return ESP_OK;
 }
 
-static void led_update(void)
+static void led_update(bool room, bool moving, bool calibrating)
 {
     if (!g_led_strip) return;
     
-    if (g_state.calibrating) {
+    if (calibrating) {
         static bool blink = false;
         led_strip_set_pixel(g_led_strip, 0, blink ? 255 : 0, blink ? 255 : 0, 0);
         blink = !blink;
-    } else if (g_state.room_status) {
-        if (g_state.human_status) {
+    } else if (room) {
+        if (moving) {
             led_strip_set_pixel(g_led_strip, 0, 0, 255, 0);  /* Green = moving */
         } else {
             led_strip_set_pixel(g_led_strip, 0, 255, 255, 255);  /* White = present */
@@ -310,91 +247,36 @@ static void led_update(void)
     led_strip_refresh(g_led_strip);
 }
 
-/**
- * @brief Recalculate detection status for a single link based on its sensitivity
- * 
- * Detection logic (same as esp-radar):
- *   value * sensitivity > threshold  →  detection triggered
- * 
- * Lower sensitivity = harder to trigger (need bigger signal change)
- * Higher sensitivity = easier to trigger (more sensitive to small changes)
- */
-static void recalculate_link_status(int link_idx)
+/* The caller holds the state mutex. */
+static void fuse_detection_results(uint32_t now)
 {
-    link_status_t *link = &g_state.links[link_idx];
-    
-    if (!link->active) return;
-    
-    /* Presence: wander * sensitivity > threshold */
-    if (g_state.wander_threshold > 0) {
-        link->room_status = (link->wander * link->wander_sensitivity > g_state.wander_threshold);
-    } else {
-        link->room_status = false;  /* No calibration done yet */
-    }
-    
-    /* Motion: jitter * sensitivity > threshold */
-    if (g_state.jitter_threshold > 0) {
-        link->human_status = (link->jitter * link->jitter_sensitivity > g_state.jitter_threshold);
-    } else {
-        link->human_status = false;  /* No calibration done yet */
-    }
-}
-
-/**
- * @brief Fuse multi-link detection results using voting
- * 
- * Logic:
- * - Link 0 (local): use sensitivity settings on master
- * - Link 1, 2 (slaves): use their own detection results (they have their own calibration)
- * - >=2 links detect (presence OR motion) -> room has person
- * - >=2 links detect motion -> person is moving
- */
-static void fuse_detection_results(void)
-{
-    uint32_t now = esp_log_timestamp();
-    int detection_count = 0;  /* Links detecting anything (presence or motion) */
-    int motion_count = 0;     /* Links detecting motion specifically */
+    int detection_count = 0;
+    int motion_count = 0;
     int active_count = 0;
-    
-    for (int i = 0; i < 3; i++) {
-        /* Check if link is still active */
-        if (g_state.links[i].active && 
-            (now - g_state.links[i].last_update) < LINK_TIMEOUT_MS) {
-            
-            active_count++;
-            
-            /* Only recalculate for local link (0), slaves send their own detection */
-            if (i == 0) {
-                recalculate_link_status(i);
-            }
-            /* Slaves (i=1,2) already have room_status/human_status set from their report */
-            
-            /* Count detections */
-            if (g_state.links[i].room_status || g_state.links[i].human_status) {
-                detection_count++;
-            }
-            if (g_state.links[i].human_status) {
-                motion_count++;
-            }
-        } else {
-            g_state.links[i].active = false;
+
+    for (int i = 0; i <= MAX_SLAVE_NODES; i++) {
+        link_status_t *link = &g_state.links[i];
+        link->active = link->active && now - link->last_update < LINK_TIMEOUT_MS;
+        if (!link->active || g_state.calibrating) {
+            link->room_status = false;
+            link->human_status = false;
+            continue;
         }
+        if (i == 0) {
+            link->room_status = presence_above_threshold(link->wander, link->sensitivity.wander,
+                                                         g_state.thresholds.wander);
+            link->human_status = presence_above_threshold(link->jitter, link->sensitivity.jitter,
+                                                          g_state.thresholds.jitter);
+        }
+
+        active_count++;
+        detection_count += link->room_status || link->human_status;
+        motion_count += link->human_status;
     }
-    
-    xSemaphoreTake(g_state_mutex, portMAX_DELAY);
-    
-    /* Adaptive threshold based on active links */
-    int min_detection = (active_count >= 2) ? 2 : 1;
-    
-    /* Room has person: >=min_detection links detect something */
-    g_state.room_status = (detection_count >= min_detection);
-    
-    /* Person moving: >=min_detection links detect motion */
-    g_state.human_status = g_state.room_status && (motion_count >= min_detection);
-    
-    xSemaphoreGive(g_state_mutex);
-    
-    led_update();
+
+    int min_detection = active_count >= 2 ? 2 : 1;
+    g_state.room_status = detection_count >= min_detection;
+    g_state.human_status = motion_count >= min_detection;
 }
 
 /**
@@ -402,27 +284,31 @@ static void fuse_detection_results(void)
  */
 static void wifi_radar_cb(void *ctx, const wifi_radar_info_t *info)
 {
-    uint32_t buff_min_size = 5;
-    
+    if (!isfinite(info->waveform_wander) || !isfinite(info->waveform_jitter)) {
+        return;
+    }
+    xSemaphoreTake(g_state_mutex, portMAX_DELAY);
     g_state.wander_buff[g_state.buff_count % RADAR_BUFF_MAX_LEN] = info->waveform_wander;
     g_state.jitter_buff[g_state.buff_count % RADAR_BUFF_MAX_LEN] = info->waveform_jitter;
     g_state.buff_count++;
-    
-    if (g_state.buff_count < buff_min_size) return;
-    
-    /* Calculate smoothed values */
-    float wander_avg = trimmean(g_state.wander_buff, RADAR_BUFF_MAX_LEN, 0.5f);
-    float jitter_med = median(g_state.jitter_buff, RADAR_BUFF_MAX_LEN);
-    
-    /* Update Link 0 (local) - store raw values only */
-    /* Status will be calculated by recalculate_link_status() based on per-link sensitivity */
+
+    size_t sample_count = MIN(g_state.buff_count, RADAR_BUFF_MAX_LEN);
+    if (sample_count < 5) {
+        xSemaphoreGive(g_state_mutex);
+        return;
+    }
+
+    float wander_avg = trimmean(g_state.wander_buff, sample_count, 0.5f);
+    float jitter_med = median(g_state.jitter_buff, sample_count);
+
+    if (g_state.calibrating && g_state.buff_count - g_state.calibration_first_sample >= RADAR_BUFF_MAX_LEN) {
+        g_state.calibration_jitter_floor = fmaxf(g_state.calibration_jitter_floor, jitter_med);
+    }
     g_state.links[0].active = true;
     g_state.links[0].wander = wander_avg;
     g_state.links[0].jitter = jitter_med;
     g_state.links[0].last_update = esp_log_timestamp();
-    
-    /* Fuse all links (this calls recalculate_link_status for each) */
-    fuse_detection_results();
+    xSemaphoreGive(g_state_mutex);
 }
 
 static void wifi_radar_cb_ex(void *ctx, const uint8_t mac[6], const wifi_radar_info_t *info)
@@ -436,43 +322,51 @@ static void wifi_radar_cb_ex(void *ctx, const uint8_t mac[6], const wifi_radar_i
  */
 static void espnow_recv_cb(const esp_now_recv_info_t *recv_info, const uint8_t *data, int len)
 {
-    if (len < sizeof(slave_report_t)) return;
-    
-    slave_report_t *report = (slave_report_t *)data;
-    
-    if (report->msg_type == 0x01 && report->node_id >= 1 && report->node_id <= MAX_SLAVE_NODES) {
-        int link_idx = report->node_id;  /* 1 or 2 */
-        
-        /* Use slave's own detection results - they have their own calibrated thresholds */
-        /* This is more accurate because each device has different signal characteristics */
-        g_state.links[link_idx].active = true;
-        g_state.links[link_idx].room_status = report->room_status;    /* Trust slave's detection */
-        g_state.links[link_idx].human_status = report->human_status;  /* Trust slave's detection */
-        g_state.links[link_idx].wander = report->wander;
-        g_state.links[link_idx].jitter = report->jitter;
-        g_state.links[link_idx].rssi = report->rssi;
-        g_state.links[link_idx].last_update = esp_log_timestamp();
-        
-        ESP_LOGD(TAG, "Slave %d: room=%d, move=%d, wander=%.6f, jitter=%.6f",
-                 report->node_id, report->room_status, report->human_status,
-                 report->wander, report->jitter);
-        
-        fuse_detection_results();
+    (void)recv_info;
+    if (len < sizeof(presence_report_t)) {
+        return;
     }
+
+    presence_report_t report;
+    memcpy(&report, data, sizeof(report));
+    if (report.msg_type != PRESENCE_REPORT || report.node_id == 0 ||
+        report.node_id > MAX_SLAVE_NODES || !isfinite(report.wander) || !isfinite(report.jitter)) {
+        return;
+    }
+
+    presence_values_t sensitivity;
+    bool settings_known = false;
+    if (len == sizeof(presence_settings_report_t)) {
+        memcpy(&sensitivity, data + sizeof(report), sizeof(sensitivity));
+        settings_known = presence_valid_sensitivity(sensitivity);
+    }
+
+    xSemaphoreTake(g_state_mutex, portMAX_DELAY);
+    link_status_t *link = &g_state.links[report.node_id];
+    link->active = true;
+    link->room_status = report.room_status != 0;
+    link->human_status = report.human_status != 0;
+    link->wander = report.wander;
+    link->jitter = report.jitter;
+    link->last_update = esp_log_timestamp();
+    link->settings_known = settings_known;
+    if (settings_known) {
+        link->sensitivity = sensitivity;
+    }
+    xSemaphoreGive(g_state_mutex);
 }
 
-/**
- * @brief Broadcast calibration command to slaves
- */
-static void broadcast_calibration_cmd(uint8_t cmd)
+static const uint8_t broadcast_addr[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+
+static esp_err_t broadcast_calibration_cmd(uint8_t cmd)
 {
-    uint8_t broadcast_addr[] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
-    esp_now_send(broadcast_addr, &cmd, 1);
+    return esp_now_send(broadcast_addr, &cmd, sizeof(cmd));
 }
 
 /* HTTP Handlers */
 static esp_err_t http_get_index(httpd_req_t *req)
 {
+    httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
     httpd_resp_set_type(req, "text/html");
     httpd_resp_send(req, (const char *)index_html_start, 
                     index_html_end - index_html_start);
@@ -489,205 +383,267 @@ static esp_err_t http_get_style(httpd_req_t *req)
 
 static esp_err_t http_get_script(httpd_req_t *req)
 {
+    httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
     httpd_resp_set_type(req, "application/javascript");
     httpd_resp_send(req, (const char *)app_js_start,
                     app_js_end - app_js_start);
     return ESP_OK;
 }
 
-static esp_err_t http_get_status(httpd_req_t *req)
+static int format_status(char buf[STATUS_JSON_SIZE])
 {
-    char buf[512];
-    
     xSemaphoreTake(g_state_mutex, portMAX_DELAY);
-    int len = snprintf(buf, sizeof(buf),
-        "{\"room\":%d,\"moving\":%d,\"calibrating\":%d,"
-        "\"links\":[{\"active\":%d,\"room\":%d,\"move\":%d,\"wander\":%.6f,\"jitter\":%.6f},"
-        "{\"active\":%d,\"room\":%d,\"move\":%d,\"wander\":%.6f,\"jitter\":%.6f},"
-        "{\"active\":%d,\"room\":%d,\"move\":%d,\"wander\":%.6f,\"jitter\":%.6f}]}",
-        g_state.room_status ? 1 : 0,
-        g_state.human_status ? 1 : 0,
-        g_state.calibrating ? 1 : 0,
-        g_state.links[0].active ? 1 : 0, g_state.links[0].room_status ? 1 : 0,
-        g_state.links[0].human_status ? 1 : 0, g_state.links[0].wander, g_state.links[0].jitter,
-        g_state.links[1].active ? 1 : 0, g_state.links[1].room_status ? 1 : 0,
-        g_state.links[1].human_status ? 1 : 0, g_state.links[1].wander, g_state.links[1].jitter,
-        g_state.links[2].active ? 1 : 0, g_state.links[2].room_status ? 1 : 0,
-        g_state.links[2].human_status ? 1 : 0, g_state.links[2].wander, g_state.links[2].jitter);
+    uint32_t now = esp_log_timestamp();
+    fuse_detection_results(now);
+
+    uint32_t remaining = 0;
+    uint32_t elapsed = now - g_state.calibration_start_time;
+    if (g_state.calibrating && elapsed < g_state.calibration_duration_ms) {
+        remaining = (g_state.calibration_duration_ms - elapsed + 999) / 1000;
+    }
+
+    int len = snprintf(buf, STATUS_JSON_SIZE,
+        "{\"room\":%d,\"moving\":%d,\"calibrating\":%d,\"calib_remaining\":%lu,"
+        "\"wander_th\":%.6g,\"jitter_th\":%.6g,\"links\":[",
+        g_state.room_status, g_state.human_status, g_state.calibrating, (unsigned long)remaining,
+        g_state.thresholds.wander, g_state.thresholds.jitter);
+
+    for (int i = 0; i <= MAX_SLAVE_NODES; i++) {
+        const link_status_t *link = &g_state.links[i];
+        char wander_sens[16] = "null";
+        char jitter_sens[16] = "null";
+        if (link->settings_known && link->active) {
+            snprintf(wander_sens, sizeof(wander_sens), "%.3f", link->sensitivity.wander);
+            snprintf(jitter_sens, sizeof(jitter_sens), "%.3f", link->sensitivity.jitter);
+        }
+
+        len += snprintf(buf + len, STATUS_JSON_SIZE - len,
+            "%s{\"active\":%d,\"room\":%d,\"move\":%d,\"wander\":%.6g,\"jitter\":%.6g,"
+            "\"w_sens\":%s,\"j_sens\":%s}",
+            i == 0 ? "" : ",", link->active, link->room_status, link->human_status,
+            link->wander, link->jitter, wander_sens, jitter_sens);
+    }
     xSemaphoreGive(g_state_mutex);
-    
-    httpd_resp_set_type(req, "application/json");
-    httpd_resp_send(req, buf, len);
-    return ESP_OK;
+
+    memcpy(buf + len, "]}", 3);
+    return len + 2;
 }
 
-/**
- * @brief Stop calibration and get thresholds
- */
-static void finish_calibration(void)
+static esp_err_t http_get_status(httpd_req_t *req)
 {
-    if (!g_state.calibrating) return;
-    
-    ESP_LOGI(TAG, "Stopping calibration...");
-    esp_radar_train_stop_ex(g_radar_peer, &g_state.wander_threshold, &g_state.jitter_threshold);
+    char buf[STATUS_JSON_SIZE];
+    int len = format_status(buf);
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_send(req, buf, len);
+}
+
+/* Serialize manual and automatic calibration transitions with the state mutex. */
+static esp_err_t finish_calibration(bool timed)
+{
+    xSemaphoreTake(g_state_mutex, portMAX_DELAY);
+    uint32_t elapsed = esp_log_timestamp() - g_state.calibration_start_time;
+    if (!g_state.calibrating || (timed && elapsed < g_state.calibration_duration_ms)) {
+        xSemaphoreGive(g_state_mutex);
+        return ESP_OK;
+    }
+
+    presence_values_t thresholds;
+    esp_err_t err = esp_radar_train_stop_ex(g_radar_peer, &thresholds.wander, &thresholds.jitter);
+    if (err == ESP_OK) {
+        /* Use the largest smoothed idle reading as a floor for the motion threshold. */
+        thresholds.jitter = fmaxf(thresholds.jitter, g_state.calibration_jitter_floor);
+        if (presence_valid_thresholds(thresholds)) {
+            g_state.thresholds = thresholds;
+        } else {
+            err = ESP_ERR_INVALID_STATE;
+        }
+    }
     g_state.calibrating = false;
-    broadcast_calibration_cmd(0x11);
-    
-    ESP_LOGI(TAG, "Calibration done: wander_th=%.6f, jitter_th=%.6f",
-             g_state.wander_threshold, g_state.jitter_threshold);
-    
-    /* Save to NVS */
-    nvs_save_settings();
+    xSemaphoreGive(g_state_mutex);
+
+    esp_err_t send_err = broadcast_calibration_cmd(PRESENCE_CALIBRATE_STOP);
+    if (send_err != ESP_OK) {
+        ESP_LOGW(TAG, "Could not send calibration stop: %s", esp_err_to_name(send_err));
+    }
+    if (err == ESP_OK) {
+        ESP_LOGI(TAG, "Calibration done: wander_th=%.6f, jitter_th=%.6f",
+                 thresholds.wander, thresholds.jitter);
+        err = presence_save_values("thresholds", thresholds);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Calibration failed: %s", esp_err_to_name(err));
+    }
+    return err == ESP_OK ? send_err : err;
 }
 
 static esp_err_t http_post_calibrate(httpd_req_t *req)
 {
-    char buf[64];
+    char buf[16];
+    if (req->content_len == 0 || req->content_len >= sizeof(buf)) {
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid action");
+    }
     int ret = httpd_req_recv(req, buf, sizeof(buf) - 1);
     if (ret <= 0) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "No body");
-        return ESP_FAIL;
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Missing action");
     }
     buf[ret] = '\0';
-    
-    if (strstr(buf, "start")) {
-        ESP_LOGI(TAG, "Starting calibration (30 seconds)...");
-        g_state.calibrating = true;
-        g_state.calibration_start_time = esp_log_timestamp();
-        esp_radar_train_start_ex(g_radar_peer);
-        broadcast_calibration_cmd(0x10);
-        httpd_resp_sendstr(req, "{\"status\":\"calibrating\",\"duration\":30}");
-    } else if (strstr(buf, "stop")) {
-        finish_calibration();
-        
-        char resp[128];
-        snprintf(resp, sizeof(resp), 
-                 "{\"status\":\"done\",\"wander_th\":%.6f,\"jitter_th\":%.6f}",
-                 g_state.wander_threshold, g_state.jitter_threshold);
-        httpd_resp_sendstr(req, resp);
-    } else {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid action");
-        return ESP_FAIL;
+
+    if (strcmp(buf, "start") == 0) {
+        xSemaphoreTake(g_state_mutex, portMAX_DELAY);
+        esp_err_t err = ESP_OK;
+        if (!g_state.calibrating) {
+            err = esp_radar_train_start_ex(g_radar_peer);
+            if (err == ESP_OK) {
+                err = broadcast_calibration_cmd(PRESENCE_CALIBRATE_START);
+                if (err == ESP_OK) {
+                    g_state.calibrating = true;
+                    g_state.calibration_start_time = esp_log_timestamp();
+                    g_state.calibration_first_sample = g_state.buff_count;
+                    g_state.calibration_jitter_floor = 0.0f;
+                } else {
+                    esp_radar_train_stop_ex(g_radar_peer, NULL, NULL);
+                }
+            }
+        }
+        xSemaphoreGive(g_state_mutex);
+        if (err != ESP_OK) {
+            return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Could not start calibration");
+        }
+
+        httpd_resp_set_type(req, "application/json");
+        return httpd_resp_sendstr(req, "{\"status\":\"calibrating\",\"duration\":30}");
     }
-    
-    return ESP_OK;
+    if (strcmp(buf, "stop") == 0) {
+        if (finish_calibration(false) != ESP_OK) {
+            return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Could not complete calibration");
+        }
+        httpd_resp_set_type(req, "application/json");
+        return httpd_resp_sendstr(req, "{\"status\":\"done\"}");
+    }
+    return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid action");
 }
 
-/**
- * @brief API to get/set per-link sensitivity parameters
- * GET: returns all links' sensitivity
- * POST: {"link":0, "wander_sens":0.15, "jitter_sens":0.20}
- */
+static float read_json_number(const char *body, const char *key)
+{
+    const char *value = strstr(body, key);
+    if (value == NULL) {
+        return NAN;
+    }
+    value += strlen(key);
+    value += strspn(value, " \t\r\n");
+    if (*value++ != ':') {
+        return NAN;
+    }
+    char *end;
+    float number = strtof(value, &end);
+    if (end == value) {
+        return NAN;
+    }
+    end += strspn(end, " \t\r\n");
+    return (*end == ',' || *end == '}') ? number : NAN;
+}
+
+static bool slave_has_settings(int index, presence_values_t desired)
+{
+    xSemaphoreTake(g_state_mutex, portMAX_DELAY);
+    const link_status_t *link = &g_state.links[index];
+    bool applied = link->active && esp_log_timestamp() - link->last_update < LINK_TIMEOUT_MS &&
+                   link->settings_known && link->sensitivity.wander == desired.wander &&
+                   link->sensitivity.jitter == desired.jitter;
+    xSemaphoreGive(g_state_mutex);
+    return applied;
+}
+
+static bool apply_slave_sensitivity(int index, presence_values_t settings)
+{
+    presence_sensitivity_command_t command = {
+        .command = PRESENCE_SET_SENSITIVITY,
+        .node_id = index,
+        .sensitivity = settings,
+    };
+
+    for (int attempt = 0; attempt < 3; attempt++) {
+        if (slave_has_settings(index, settings)) {
+            return true;
+        }
+        esp_err_t err = esp_now_send(broadcast_addr, (const uint8_t *)&command, sizeof(command));
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "Could not send settings to node %d: %s", index, esp_err_to_name(err));
+        }
+        for (int wait = 0; wait < 3; wait++) {
+            vTaskDelay(pdMS_TO_TICKS(100));
+            if (slave_has_settings(index, settings)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 static esp_err_t http_post_sensitivity(httpd_req_t *req)
 {
     char buf[256];
-    int ret = httpd_req_recv(req, buf, sizeof(buf) - 1);
-    
-    httpd_resp_set_type(req, "application/json");
-    
-    if (ret <= 0) {
-        /* GET - return all links' sensitivity and thresholds */
-        char resp[512];
-        snprintf(resp, sizeof(resp),
-            "{\"wander_th\":%.6f,\"jitter_th\":%.6f,"
-            "\"links\":["
-            "{\"wander_sens\":%.3f,\"jitter_sens\":%.3f},"
-            "{\"wander_sens\":%.3f,\"jitter_sens\":%.3f},"
-            "{\"wander_sens\":%.3f,\"jitter_sens\":%.3f}]}",
-            g_state.wander_threshold, g_state.jitter_threshold,
-            g_state.links[0].wander_sensitivity, g_state.links[0].jitter_sensitivity,
-            g_state.links[1].wander_sensitivity, g_state.links[1].jitter_sensitivity,
-            g_state.links[2].wander_sensitivity, g_state.links[2].jitter_sensitivity);
-        httpd_resp_sendstr(req, resp);
-        return ESP_OK;
+    size_t remaining = req->content_len;
+    if (remaining == 0 || remaining >= sizeof(buf)) {
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid request body");
     }
-    buf[ret] = '\0';
-    
-    /* Parse JSON: {"link":0, "wander_sens":0.15, "jitter_sens":0.20} */
-    int link_idx = -1;
-    float wander_sens = -1;
-    float jitter_sens = -1;
-    
-    /* Simple JSON parsing */
-    char *p = strstr(buf, "\"link\"");
-    if (p) {
-        p = strchr(p, ':');
-        if (p) {
-            p++;
-            while (*p == ' ') p++;
-            link_idx = atoi(p);
+
+    char *body = buf;
+    while (remaining > 0) {
+        int received = httpd_req_recv(req, body, remaining);
+        if (received <= 0) {
+            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Incomplete request body");
         }
+        body += received;
+        remaining -= received;
     }
-    
-    p = strstr(buf, "wander_sens");
-    if (p) {
-        p = strchr(p, ':');
-        if (p) {
-            p++;
-            while (*p == ' ' || *p == '"') p++;
-            wander_sens = strtof(p, NULL);
+    *body = '\0';
+
+    float link = read_json_number(buf, "\"link\"");
+    presence_values_t settings = {
+        .wander = read_json_number(buf, "\"wander_sens\""),
+        .jitter = read_json_number(buf, "\"jitter_sens\""),
+    };
+    if (!(link >= 0 && link <= MAX_SLAVE_NODES && link == (int)link) ||
+        !presence_valid_sensitivity(settings)) {
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid link or sensitivity");
+    }
+
+    int index = (int)link;
+    if (index == 0) {
+        if (presence_save_values("sensitivity", settings) != ESP_OK) {
+            return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Could not save settings");
         }
-    }
-    
-    p = strstr(buf, "jitter_sens");
-    if (p) {
-        p = strchr(p, ':');
-        if (p) {
-            p++;
-            while (*p == ' ' || *p == '"') p++;
-            jitter_sens = strtof(p, NULL);
-        }
-    }
-    
-    /* Validate and update */
-    if (link_idx < 0 || link_idx > 2) {
-        httpd_resp_sendstr(req, "{\"error\":\"Invalid link index (0-2)\"}");
-        return ESP_OK;
-    }
-    
-    /* Update per-link sensitivity (store locally for display) */
-    /* Allow very low values (0.001) for fine-tuning false positives */
-    if (wander_sens >= 0.001f && wander_sens <= 5.0f) {
-        g_state.links[link_idx].wander_sensitivity = wander_sens;
-    }
-    if (jitter_sens >= 0.001f && jitter_sens <= 5.0f) {
-        g_state.links[link_idx].jitter_sensitivity = jitter_sens;
-    }
-    
-    /* For slaves (link 1, 2), send sensitivity command via ESP-NOW */
-    if (link_idx > 0) {
-        uint8_t cmd_buf[10];
-        cmd_buf[0] = 0x13;  /* Set sensitivity command */
-        cmd_buf[1] = (uint8_t)link_idx;  /* Target node ID */
-        memcpy(&cmd_buf[2], &g_state.links[link_idx].wander_sensitivity, 4);
-        memcpy(&cmd_buf[6], &g_state.links[link_idx].jitter_sensitivity, 4);
-        
-        uint8_t broadcast_addr[] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
-        esp_err_t err = esp_now_send(broadcast_addr, cmd_buf, sizeof(cmd_buf));
-        
-        ESP_LOGI(TAG, "Sent sensitivity to slave %d: wander=%.3f, jitter=%.3f (err=%d)",
-                 link_idx, 
-                 g_state.links[link_idx].wander_sensitivity,
-                 g_state.links[link_idx].jitter_sensitivity,
-                 err);
+        xSemaphoreTake(g_state_mutex, portMAX_DELAY);
+        g_state.links[0].sensitivity = settings;
+        xSemaphoreGive(g_state_mutex);
     } else {
-        ESP_LOGI(TAG, "Master (Link 0) sensitivity updated: wander=%.3f, jitter=%.3f",
-                 g_state.links[0].wander_sensitivity,
-                 g_state.links[0].jitter_sensitivity);
+        xSemaphoreTake(g_state_mutex, portMAX_DELAY);
+        const link_status_t *receiver = &g_state.links[index];
+        bool online = receiver->active && esp_log_timestamp() - receiver->last_update < LINK_TIMEOUT_MS;
+        bool settings_known = receiver->settings_known;
+        xSemaphoreGive(g_state_mutex);
+
+        if (!online) {
+            httpd_resp_set_status(req, "503 Service Unavailable");
+            return httpd_resp_sendstr(req, "Receiver is offline. Try again when it is online.");
+        }
+        if (!settings_known) {
+            httpd_resp_set_status(req, "409 Conflict");
+            return httpd_resp_sendstr(req, "Update this receiver's firmware to apply sensitivity settings.");
+        }
+        if (!apply_slave_sensitivity(index, settings)) {
+            httpd_resp_set_status(req, "503 Service Unavailable");
+            return httpd_resp_sendstr(req, "Receiver did not confirm settings. Try again.");
+        }
     }
-    
-    /* Save to NVS */
-    nvs_save_settings();
-    
-    /* Return updated values for this link */
+
     char resp[128];
-    snprintf(resp, sizeof(resp),
-             "{\"link\":%d,\"wander_sens\":%.3f,\"jitter_sens\":%.3f}",
-             link_idx,
-             g_state.links[link_idx].wander_sensitivity,
-             g_state.links[link_idx].jitter_sensitivity);
-    httpd_resp_sendstr(req, resp);
-    return ESP_OK;
+    snprintf(resp, sizeof(resp), "{\"link\":%d,\"wander_sens\":%.3f,\"jitter_sens\":%.3f}",
+             index, settings.wander, settings.jitter);
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, resp);
 }
 
 /* WebSocket client management */
@@ -725,7 +681,7 @@ static void ws_remove_client(int fd)
 typedef struct {
     httpd_handle_t hd;
     int fd;
-    char data[512];
+    char data[STATUS_JSON_SIZE];
     size_t len;
 } ws_async_arg_t;
 
@@ -803,57 +759,21 @@ static esp_err_t ws_handler(httpd_req_t *req)
  */
 static void ws_broadcast_task(void *arg)
 {
-    char buf[768];
+    char buf[STATUS_JSON_SIZE];
     ESP_LOGI(TAG, "WebSocket broadcast task started");
-    
+
     while (1) {
-        vTaskDelay(pdMS_TO_TICKS(250));  /* 4Hz update for smoother UI */
-        
-        /* Check calibration timeout - auto-stop after 30 seconds */
-        if (g_state.calibrating) {
-            uint32_t elapsed = esp_log_timestamp() - g_state.calibration_start_time;
-            if (elapsed >= g_state.calibration_duration_ms) {
-                ESP_LOGI(TAG, "Calibration auto-stopping after %lu ms", (unsigned long)elapsed);
-                finish_calibration();
-            }
-        }
-        
-        /* Calculate remaining calibration time */
-        int calib_remaining = 0;
-        if (g_state.calibrating) {
-            uint32_t elapsed = esp_log_timestamp() - g_state.calibration_start_time;
-            calib_remaining = (int)(g_state.calibration_duration_ms - elapsed) / 1000;
-            if (calib_remaining < 0) calib_remaining = 0;
-        }
-        
-        xSemaphoreTake(g_state_mutex, portMAX_DELAY);
-        int len = snprintf(buf, sizeof(buf),
-            "{\"room\":%d,\"moving\":%d,\"calibrating\":%d,\"calib_remaining\":%d,"
-            "\"wander_th\":%.6f,\"jitter_th\":%.6f,"
-            "\"links\":["
-            "{\"active\":%d,\"room\":%d,\"move\":%d,\"wander\":%.6f,\"jitter\":%.6f,\"w_sens\":%.3f,\"j_sens\":%.3f},"
-            "{\"active\":%d,\"room\":%d,\"move\":%d,\"wander\":%.6f,\"jitter\":%.6f,\"w_sens\":%.3f,\"j_sens\":%.3f},"
-            "{\"active\":%d,\"room\":%d,\"move\":%d,\"wander\":%.6f,\"jitter\":%.6f,\"w_sens\":%.3f,\"j_sens\":%.3f}]}",
-            g_state.room_status ? 1 : 0,
-            g_state.human_status ? 1 : 0,
-            g_state.calibrating ? 1 : 0,
-            calib_remaining,
-            g_state.wander_threshold, g_state.jitter_threshold,
-            /* Link 0 */
-            g_state.links[0].active ? 1 : 0, g_state.links[0].room_status ? 1 : 0,
-            g_state.links[0].human_status ? 1 : 0, g_state.links[0].wander, g_state.links[0].jitter,
-            g_state.links[0].wander_sensitivity, g_state.links[0].jitter_sensitivity,
-            /* Link 1 */
-            g_state.links[1].active ? 1 : 0, g_state.links[1].room_status ? 1 : 0,
-            g_state.links[1].human_status ? 1 : 0, g_state.links[1].wander, g_state.links[1].jitter,
-            g_state.links[1].wander_sensitivity, g_state.links[1].jitter_sensitivity,
-            /* Link 2 */
-            g_state.links[2].active ? 1 : 0, g_state.links[2].room_status ? 1 : 0,
-            g_state.links[2].human_status ? 1 : 0, g_state.links[2].wander, g_state.links[2].jitter,
-            g_state.links[2].wander_sensitivity, g_state.links[2].jitter_sensitivity);
-        xSemaphoreGive(g_state_mutex);
-        
+        vTaskDelay(pdMS_TO_TICKS(250));
+        finish_calibration(true);
+        int len = format_status(buf);
         ws_broadcast(buf, len);
+
+        xSemaphoreTake(g_state_mutex, portMAX_DELAY);
+        bool room = g_state.room_status;
+        bool moving = g_state.human_status;
+        bool calibrating = g_state.calibrating;
+        xSemaphoreGive(g_state_mutex);
+        led_update(room, moving, calibrating);
     }
 }
 
@@ -951,9 +871,6 @@ static void radar_init(void)
     memcpy(csi_config.filter_mac, CONFIG_CSI_SEND_MAC, 6);
     csi_config.csi_recv_interval = 10;
     
-    /* ESP-NOW configuration for receiving slave reports */
-    esp_radar_espnow_config_t espnow_config = ESP_RADAR_ESPNOW_CONFIG_DEFAULT();
-    
     /* Decoder configuration */
     esp_radar_dec_config_t dec_config = ESP_RADAR_DEC_CONFIG_DEFAULT();
     dec_config.wifi_radar_cb_ex = wifi_radar_cb_ex;
@@ -974,10 +891,10 @@ static void radar_init(void)
         .encrypt = false,
         .peer_addr = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff},
     };
-    esp_now_add_peer(&peer);
+    ESP_ERROR_CHECK(esp_now_add_peer(&peer));
     
     /* Register receive callback */
-    esp_now_register_recv_cb(espnow_recv_cb);
+    ESP_ERROR_CHECK(esp_now_register_recv_cb(espnow_recv_cb));
     
     ESP_ERROR_CHECK(esp_radar_dec_init(&dec_config));
     ESP_ERROR_CHECK(esp_radar_new_peer(CONFIG_CSI_SEND_MAC, &g_radar_peer));
@@ -999,6 +916,7 @@ void app_main(void)
     /* Initialize mutexes */
     g_state_mutex = xSemaphoreCreateMutex();
     g_ws_mutex = xSemaphoreCreateMutex();
+    ESP_ERROR_CHECK(g_state_mutex && g_ws_mutex ? ESP_OK : ESP_ERR_NO_MEM);
     
     /* Initialize LED */
     led_init();
@@ -1029,8 +947,8 @@ void app_main(void)
     while (1) {
         vTaskDelay(pdMS_TO_TICKS(5000));
         
-        ESP_LOGI(TAG, "Status: Room=%d, Moving=%d, Links: [%d,%d,%d]",
-                 g_state.room_status, g_state.human_status,
-                 g_state.links[0].active, g_state.links[1].active, g_state.links[2].active);
+        char buf[STATUS_JSON_SIZE];
+        format_status(buf);
+        ESP_LOGD(TAG, "Status: %s", buf);
     }
 }

@@ -53,16 +53,17 @@
                                 <span class="sens-current">Now: <span id="link0WCurrent">--</span> / <span id="link0JCurrent">--</span></span>
                             </div>
                             <div class="sens-row">
-                                <span class="sens-label">Presence<br><small>↓ lower = harder to detect</small></span>
-                                <input type="range" id="link0WSens" min="0.01" max="2.0" step="0.01" value="0.15">
-                                <span class="sens-value" id="link0WVal">0.15</span>
+                                <span class="sens-label">Presence<br><small>0 turns detection off</small></span>
+                                <input type="range" id="link0WSens" min="0" max="5" step="0.001" value="0.15">
+                                <span class="sens-value" id="link0WVal">0.150</span>
                             </div>
                             <div class="sens-row">
-                                <span class="sens-label">Motion<br><small>↓ lower = harder to detect</small></span>
-                                <input type="range" id="link0JSens" min="0.01" max="2.0" step="0.01" value="0.20">
-                                <span class="sens-value" id="link0JVal">0.20</span>
+                                <span class="sens-label">Motion<br><small>0 turns detection off</small></span>
+                                <input type="range" id="link0JSens" min="0" max="5" step="0.001" value="0.20">
+                                <span class="sens-value" id="link0JVal">0.200</span>
                             </div>
                             <button class="btn-apply" onclick="applyLinkSensitivity(0)">Apply</button>
+                            <p class="sens-feedback" role="status"></p>
                         </div>
                     </div>
 
@@ -91,16 +92,17 @@
                                 <span class="sens-current">Now: <span id="link1WCurrent">--</span> / <span id="link1JCurrent">--</span></span>
                             </div>
                             <div class="sens-row">
-                                <span class="sens-label">Presence<br><small>↓ lower = harder to detect</small></span>
-                                <input type="range" id="link1WSens" min="0.01" max="2.0" step="0.01" value="0.15">
-                                <span class="sens-value" id="link1WVal">0.15</span>
+                                <span class="sens-label">Presence<br><small>0 turns detection off</small></span>
+                                <input type="range" id="link1WSens" min="0" max="5" step="0.001" value="0.15">
+                                <span class="sens-value" id="link1WVal">0.150</span>
                             </div>
                             <div class="sens-row">
-                                <span class="sens-label">Motion<br><small>↓ lower = harder to detect</small></span>
-                                <input type="range" id="link1JSens" min="0.01" max="2.0" step="0.01" value="0.20">
-                                <span class="sens-value" id="link1JVal">0.20</span>
+                                <span class="sens-label">Motion<br><small>0 turns detection off</small></span>
+                                <input type="range" id="link1JSens" min="0" max="5" step="0.001" value="0.20">
+                                <span class="sens-value" id="link1JVal">0.200</span>
                             </div>
                             <button class="btn-apply" onclick="applyLinkSensitivity(1)">Apply</button>
+                            <p class="sens-feedback" role="status"></p>
                         </div>
                     </div>
 
@@ -129,16 +131,17 @@
                                 <span class="sens-current">Now: <span id="link2WCurrent">--</span> / <span id="link2JCurrent">--</span></span>
                             </div>
                             <div class="sens-row">
-                                <span class="sens-label">Presence<br><small>↓ lower = harder to detect</small></span>
-                                <input type="range" id="link2WSens" min="0.01" max="2.0" step="0.01" value="0.15">
-                                <span class="sens-value" id="link2WVal">0.15</span>
+                                <span class="sens-label">Presence<br><small>0 turns detection off</small></span>
+                                <input type="range" id="link2WSens" min="0" max="5" step="0.001" value="0.15">
+                                <span class="sens-value" id="link2WVal">0.150</span>
                             </div>
                             <div class="sens-row">
-                                <span class="sens-label">Motion<br><small>↓ lower = harder to detect</small></span>
-                                <input type="range" id="link2JSens" min="0.01" max="2.0" step="0.01" value="0.20">
-                                <span class="sens-value" id="link2JVal">0.20</span>
+                                <span class="sens-label">Motion<br><small>0 turns detection off</small></span>
+                                <input type="range" id="link2JSens" min="0" max="5" step="0.001" value="0.20">
+                                <span class="sens-value" id="link2JVal">0.200</span>
                             </div>
                             <button class="btn-apply" onclick="applyLinkSensitivity(2)">Apply</button>
+                            <p class="sens-feedback" role="status"></p>
                         </div>
                     </div>
                 </div>
