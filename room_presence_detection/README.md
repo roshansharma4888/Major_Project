@@ -1,6 +1,6 @@
 # Room Presence Detection
 
-* [中文版](./README_cn.md)
+* (./README_cn.md)
 
 This example demonstrates how to use 4 XIAO ESP32 devices to detect human presence and movement in a room using Wi-Fi CSI (Channel State Information) technology.
 
@@ -41,14 +41,14 @@ This example demonstrates how to use 4 XIAO ESP32 devices to detect human presen
 - Power supply for each device (USB power bank or adapter)
 - (Optional) External antennas for better range
 
-### Recommended Device Assignment
+### Recommended Device Assignment (I've used all s3 boards)
 
 | Role | Recommended Device | Reason |
 |------|-------------------|--------|
-| TX (Sender) | ESP32-C3 | Simple, low power, stable |
+| TX (Sender) | ESP32-S3 | Simple, low power, stable |
 | RX1 (Master) | ESP32-S3 | More RAM for web server |
-| RX2 (Slave 1) | ESP32-C3/C5/C6 | Any CSI-capable device |
-| RX3 (Slave 2) | ESP32-C3/C5/C6 | Any CSI-capable device |
+| RX2 (Slave 1) | ESP32-S3 | Any CSI-capable device |
+| RX3 (Slave 2) | ESP32-S3 | Any CSI-capable device |
 
 ## Project Structure
 
