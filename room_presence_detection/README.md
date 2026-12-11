@@ -1,6 +1,6 @@
 # Room Presence Detection
 
-* (./README_cn.md)
+* (README_cn.md)
 
 This example demonstrates how to use 4 XIAO ESP32 devices to detect human presence and movement in a room using Wi-Fi CSI (Channel State Information) technology.
 
