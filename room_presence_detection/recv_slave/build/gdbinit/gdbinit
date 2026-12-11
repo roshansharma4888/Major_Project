@@ -1,0 +1,2 @@
+source /home/Roshan/esp/esp-csi/XIAO_esp-csi/examples/room_presence_detection/recv_slave/build/gdbinit/symbols
+source /home/Roshan/esp/esp-csi/XIAO_esp-csi/examples/room_presence_detection/recv_slave/build/gdbinit/connect

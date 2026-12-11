@@ -1,0 +1,13 @@
+# Target labels
+ bootloader
+# Source files and their labels
+/home/Roshan/esp/esp-csi/XIAO_esp-csi/examples/room_presence_detection/recv_master_RX1/build/CMakeFiles/bootloader
+/home/Roshan/esp/esp-csi/XIAO_esp-csi/examples/room_presence_detection/recv_master_RX1/build/CMakeFiles/bootloader.rule
+/home/Roshan/esp/esp-csi/XIAO_esp-csi/examples/room_presence_detection/recv_master_RX1/build/CMakeFiles/bootloader-complete.rule
+/home/Roshan/esp/esp-csi/XIAO_esp-csi/examples/room_presence_detection/recv_master_RX1/build/bootloader-prefix/src/bootloader-stamp/bootloader-build.rule
+/home/Roshan/esp/esp-csi/XIAO_esp-csi/examples/room_presence_detection/recv_master_RX1/build/bootloader-prefix/src/bootloader-stamp/bootloader-configure.rule
+/home/Roshan/esp/esp-csi/XIAO_esp-csi/examples/room_presence_detection/recv_master_RX1/build/bootloader-prefix/src/bootloader-stamp/bootloader-download.rule
+/home/Roshan/esp/esp-csi/XIAO_esp-csi/examples/room_presence_detection/recv_master_RX1/build/bootloader-prefix/src/bootloader-stamp/bootloader-install.rule
+/home/Roshan/esp/esp-csi/XIAO_esp-csi/examples/room_presence_detection/recv_master_RX1/build/bootloader-prefix/src/bootloader-stamp/bootloader-mkdir.rule
+/home/Roshan/esp/esp-csi/XIAO_esp-csi/examples/room_presence_detection/recv_master_RX1/build/bootloader-prefix/src/bootloader-stamp/bootloader-patch.rule
+/home/Roshan/esp/esp-csi/XIAO_esp-csi/examples/room_presence_detection/recv_master_RX1/build/bootloader-prefix/src/bootloader-stamp/bootloader-update.rule

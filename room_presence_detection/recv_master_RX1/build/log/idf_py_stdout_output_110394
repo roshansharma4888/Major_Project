@@ -1,0 +1,6 @@
+Command: ninja all
+[1/4] cd /home/Roshan/esp/esp-csi/XIAO_esp-csi/examples/room_presence_detection/recv_master_RX1/build && /home/Roshan/.espressif/python_env/idf6.0_py3.10_env/bin/python /home/Roshan/esp/esp-idf/components/partition_table/check_sizes.py --offset 0x8000 partition --type app /home/Roshan/esp/esp-csi/XIAO_esp-csi/examples/room_presence_detection/recv_master_RX1/build/partition_table/partition-table.bin /home/Roshan/esp/esp-csi/XIAO_esp-csi/examples/room_presence_detection/recv_master_RX1/build/recv_master.bin
+recv_master.bin binary size 0xd6c90 bytes. Smallest app partition is 0x1e0000 bytes. 0x109370 bytes (55%) free.
+[2/4] Performing build step for 'bootloader'
+[1/1] cd /home/Roshan/esp/esp-csi/XIAO_esp-csi/examples/room_presence_detection/recv_master_RX1/build/bootloader && /home/Roshan/.espressif/python_env/idf6.0_py3.10_env/bin/python /home/Roshan/esp/esp-idf/components/partition_table/check_sizes.py --offset 0x8000 bootloader 0x0 /home/Roshan/esp/esp-csi/XIAO_esp-csi/examples/room_presence_detection/recv_master_RX1/build/bootloader/bootloader.bin
+Bootloader binary size 0x5800 bytes. 0x2800 bytes (31%) free.

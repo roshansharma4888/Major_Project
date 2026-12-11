@@ -1,0 +1,5 @@
+-mlongcalls
+-fno-builtin-memcpy
+-fno-builtin-memset
+-fno-builtin-bzero
+"-specs=/home/Roshan/esp/esp-csi/XIAO_esp-csi/examples/room_presence_detection/recv_slave/build/specs/picolibc.specs"

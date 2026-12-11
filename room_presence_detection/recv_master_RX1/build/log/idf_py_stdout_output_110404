@@ -1,0 +1,86 @@
+Command: ninja flash
+[1/5] cd /home/Roshan/esp/esp-csi/XIAO_esp-csi/examples/room_presence_detection/recv_master_RX1/build && /home/Roshan/.espressif/python_env/idf6.0_py3.10_env/bin/python /home/Roshan/esp/esp-idf/components/partition_table/check_sizes.py --offset 0x8000 partition --type app /home/Roshan/esp/esp-csi/XIAO_esp-csi/examples/room_presence_detection/recv_master_RX1/build/partition_table/partition-table.bin /home/Roshan/esp/esp-csi/XIAO_esp-csi/examples/room_presence_detection/recv_master_RX1/build/recv_master.bin
+recv_master.bin binary size 0xd6c90 bytes. Smallest app partition is 0x1e0000 bytes. 0x109370 bytes (55%) free.
+[2/5] Performing build step for 'bootloader'
+[1/1] cd /home/Roshan/esp/esp-csi/XIAO_esp-csi/examples/room_presence_detection/recv_master_RX1/build/bootloader && /home/Roshan/.espressif/python_env/idf6.0_py3.10_env/bin/python /home/Roshan/esp/esp-idf/components/partition_table/check_sizes.py --offset 0x8000 bootloader 0x0 /home/Roshan/esp/esp-csi/XIAO_esp-csi/examples/room_presence_detection/recv_master_RX1/build/bootloader/bootloader.bin
+Bootloader binary size 0x5800 bytes. 0x2800 bytes (31%) free.
+[2/3] Running utility command for flash
+esptool --chip esp32s3 -p /dev/ttyACM0 -b 460800 --before=default-reset --after=hard-reset write-flash --flash-mode dio --flash-freq 80m --flash-size 4MB 0x0 bootloader/bootloader.bin 0x8000 partition_table/partition-table.bin 0x10000 recv_master.bin
+esptool v5.6.0
+Serial port /dev/ttyACM0:
+Connecting....
+Connected to ESP32-S3 on /dev/ttyACM0:
+Chip type:          ESP32-S3 (QFN56) (revision v0.2)
+Features:           Wi-Fi, BT 5 (LE), Dual Core + LP Core, 240MHz, Embedded PSRAM 8MB (AP_3v3)
+Crystal frequency:  40MHz
+MAC:                ac:27:6e:a3:17:f0
+
+Uploading stub flasher...
+Running stub flasher...
+Stub flasher running.
+Changing baud rate to 460800...
+Changed.
+
+Configuring flash size...
+
+Writing 'bootloader/bootloader.bin' at 0x00000000...
+SHA digest in image updated.
+Flash will be erased from 0x00000000 to 0x00005fff...
+Compressed 22528 bytes to 14427...
+Writing at 0x00005800 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 100.0% 14.09kB/14.09kB [0s] 
+Wrote 22528 bytes (14427 compressed) at 0x00000000 in 0.9 seconds (198.1 kbit/s).
+Verifying written data...
+Hash of data verified.
+
+Writing 'partition_table/partition-table.bin' at 0x00008000...
+Flash will be erased from 0x00008000 to 0x00008fff...
+Compressed 3072 bytes to 116...
+Writing at 0x00008c00 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 100.0% 116B/116B [0s] 
+Wrote 3072 bytes (116 compressed) at 0x00008000 in 0.1 seconds (234.1 kbit/s).
+Verifying written data...
+Hash of data verified.
+
+Writing 'recv_master.bin' at 0x00010000...
+Flash will be erased from 0x00010000 to 0x000e6fff...
+Compressed 879760 bytes to 577476...
+Writing at 0x0001d0cb ╸                                2.8% 16.00kB/563.94kB [0s] 
+Writing at 0x0002bccf ━╸                               5.7% 32.00kB/563.94kB [0s] 
+Writing at 0x00032de8 ━━╸                              8.5% 48.00kB/563.94kB [1s] 
+Writing at 0x0003e3c9 ━━━                             11.3% 64.00kB/563.94kB [1s] 
+Writing at 0x00043d4e ━━━━                            14.2% 80.00kB/563.94kB [2s] 
+Writing at 0x00049730 ━━━━━                           17.0% 96.00kB/563.94kB [2s] 
+Writing at 0x0004ec73 ━━━━━╸                          19.9% 112.00kB/563.94kB [2s] 
+Writing at 0x00054507 ━━━━━━╸                         22.7% 128.00kB/563.94kB [3s] 
+Writing at 0x00059d37 ━━━━━━━╸                        25.5% 144.00kB/563.94kB [3s] 
+Writing at 0x0005f23f ━━━━━━━━╸                       28.4% 160.00kB/563.94kB [4s] 
+Writing at 0x00064953 ━━━━━━━━━                       31.2% 176.00kB/563.94kB [4s] 
+Writing at 0x00069e09 ━━━━━━━━━━                      34.0% 192.00kB/563.94kB [4s] 
+Writing at 0x0006f827 ━━━━━━━━━━━                     36.9% 208.00kB/563.94kB [5s] 
+Writing at 0x00074e71 ━━━━━━━━━━━╸                    39.7% 224.00kB/563.94kB [5s] 
+Writing at 0x0007a093 ━━━━━━━━━━━━╸                   42.6% 240.00kB/563.94kB [6s] 
+Writing at 0x0007f225 ━━━━━━━━━━━━━╸                  45.4% 256.00kB/563.94kB [6s] 
+Writing at 0x0008452e ━━━━━━━━━━━━━━                  48.2% 272.00kB/563.94kB [6s] 
+Writing at 0x00089e63 ━━━━━━━━━━━━━━━                 51.1% 288.00kB/563.94kB [7s] 
+Writing at 0x0008f3bd ━━━━━━━━━━━━━━━━                53.9% 304.00kB/563.94kB [7s] 
+Writing at 0x00094aa5 ━━━━━━━━━━━━━━━━━               56.7% 320.00kB/563.94kB [8s] 
+Writing at 0x0009a338 ━━━━━━━━━━━━━━━━━╸              59.6% 336.00kB/563.94kB [8s] 
+Writing at 0x0009fd0e ━━━━━━━━━━━━━━━━━━╸             62.4% 352.00kB/563.94kB [8s] 
+Writing at 0x000a4e90 ━━━━━━━━━━━━━━━━━━━╸            65.3% 368.00kB/563.94kB [9s] 
+Writing at 0x000aa005 ━━━━━━━━━━━━━━━━━━━━            68.1% 384.00kB/563.94kB [9s] 
+Writing at 0x000af06e ━━━━━━━━━━━━━━━━━━━━━           70.9% 400.00kB/563.94kB [10s] 
+Writing at 0x000b4226 ━━━━━━━━━━━━━━━━━━━━━━          73.8% 416.00kB/563.94kB [10s] 
+Writing at 0x000b96a7 ━━━━━━━━━━━━━━━━━━━━━━╸         76.6% 432.00kB/563.94kB [10s] 
+Writing at 0x000be81b ━━━━━━━━━━━━━━━━━━━━━━━╸        79.4% 448.00kB/563.94kB [11s] 
+Writing at 0x000c3c2a ━━━━━━━━━━━━━━━━━━━━━━━━╸       82.3% 464.00kB/563.94kB [11s] 
+Writing at 0x000c9158 ━━━━━━━━━━━━━━━━━━━━━━━━━╸      85.1% 480.00kB/563.94kB [12s] 
+Writing at 0x000ce896 ━━━━━━━━━━━━━━━━━━━━━━━━━━      88.0% 496.00kB/563.94kB [12s] 
+Writing at 0x000d4642 ━━━━━━━━━━━━━━━━━━━━━━━━━━━     90.8% 512.00kB/563.94kB [12s] 
+Writing at 0x000da6d0 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━    93.6% 528.00kB/563.94kB [13s] 
+Writing at 0x000e0000 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━╸   96.5% 544.00kB/563.94kB [13s] 
+Writing at 0x000e500d ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╸  99.3% 560.00kB/563.94kB [14s] 
+Writing at 0x000e6c90 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 100.0% 563.94kB/563.94kB [14s] 
+Wrote 879760 bytes (577476 compressed) at 0x00010000 in 14.2 seconds (493.9 kbit/s).
+Verifying written data...
+Hash of data verified.
+
+Hard resetting via RTS pin...
