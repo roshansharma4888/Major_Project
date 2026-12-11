@@ -24,27 +24,19 @@
 #include "esp_netif.h"
 #include "esp_now.h"
 
-#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
-#define WIFI_BW_HT20 WIFI_BW20
-#define WIFI_BW_HT40 WIFI_BW40
-#endif
+#include "../../presence_radio.h"
 
 static const char *TAG = "csi_send";
 
 /* Configuration */
-#define CONFIG_WIFI_CHANNEL             11
 #define CONFIG_SEND_FREQUENCY           100  // Hz
 
 #if CONFIG_IDF_TARGET_ESP32C5 || CONFIG_IDF_TARGET_ESP32C61 || \
     (CONFIG_IDF_TARGET_ESP32C6 && ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 4, 0))
 #define CONFIG_WIFI_BAND_MODE           WIFI_BAND_MODE_2G_ONLY
-#define CONFIG_WIFI_2G_BANDWIDTHS       WIFI_BW_HT40
 #define CONFIG_WIFI_2G_PROTOCOL         WIFI_PROTOCOL_11N
-#else
-#define CONFIG_WIFI_BANDWIDTH           WIFI_BW_HT40
 #endif
 
-#define CONFIG_ESP_NOW_PHYMODE          WIFI_PHY_MODE_HT40
 #define CONFIG_ESP_NOW_RATE             WIFI_PHY_RATE_MCS0_LGI
 
 /* Fixed MAC address for the sender - receivers filter by this MAC */
@@ -76,8 +68,8 @@ static void wifi_init(void)
     };
     ESP_ERROR_CHECK(esp_wifi_set_protocols(ESP_IF_WIFI_STA, &protocols));
     wifi_bandwidths_t bandwidth = {
-        .ghz_2g = CONFIG_WIFI_2G_BANDWIDTHS,
-        .ghz_5g = CONFIG_WIFI_2G_BANDWIDTHS
+        .ghz_2g = PRESENCE_WIFI_BANDWIDTH,
+        .ghz_5g = PRESENCE_WIFI_BANDWIDTH,
     };
     ESP_ERROR_CHECK(esp_wifi_set_bandwidths(ESP_IF_WIFI_STA, &bandwidth));
 #elif (CONFIG_IDF_TARGET_ESP32C6 && ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 4, 0)) || CONFIG_IDF_TARGET_ESP32C61
@@ -88,36 +80,17 @@ static void wifi_init(void)
     };
     ESP_ERROR_CHECK(esp_wifi_set_protocols(ESP_IF_WIFI_STA, &protocols));
     wifi_bandwidths_t bandwidth = {
-        .ghz_2g = CONFIG_WIFI_2G_BANDWIDTHS,
+        .ghz_2g = PRESENCE_WIFI_BANDWIDTH,
     };
     ESP_ERROR_CHECK(esp_wifi_set_bandwidths(ESP_IF_WIFI_STA, &bandwidth));
 #else
-    ESP_ERROR_CHECK(esp_wifi_set_bandwidth(ESP_IF_WIFI_STA, CONFIG_WIFI_BANDWIDTH));
+    ESP_ERROR_CHECK(esp_wifi_set_bandwidth(ESP_IF_WIFI_STA, PRESENCE_WIFI_BANDWIDTH));
     ESP_ERROR_CHECK(esp_wifi_start());
 #endif
 
     ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
 
-    /* Set channel with secondary channel below for HT40 */
-#if CONFIG_IDF_TARGET_ESP32C5
-    if ((CONFIG_WIFI_BAND_MODE == WIFI_BAND_MODE_2G_ONLY && CONFIG_WIFI_2G_BANDWIDTHS == WIFI_BW_HT20)) {
-        ESP_ERROR_CHECK(esp_wifi_set_channel(CONFIG_WIFI_CHANNEL, WIFI_SECOND_CHAN_NONE));
-    } else {
-        ESP_ERROR_CHECK(esp_wifi_set_channel(CONFIG_WIFI_CHANNEL, WIFI_SECOND_CHAN_BELOW));
-    }
-#elif (CONFIG_IDF_TARGET_ESP32C6 && ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 4, 0)) || CONFIG_IDF_TARGET_ESP32C61
-    if (CONFIG_WIFI_BAND_MODE == WIFI_BAND_MODE_2G_ONLY && CONFIG_WIFI_2G_BANDWIDTHS == WIFI_BW_HT20) {
-        ESP_ERROR_CHECK(esp_wifi_set_channel(CONFIG_WIFI_CHANNEL, WIFI_SECOND_CHAN_NONE));
-    } else {
-        ESP_ERROR_CHECK(esp_wifi_set_channel(CONFIG_WIFI_CHANNEL, WIFI_SECOND_CHAN_BELOW));
-    }
-#else
-    if (CONFIG_WIFI_BANDWIDTH == WIFI_BW_HT20) {
-        ESP_ERROR_CHECK(esp_wifi_set_channel(CONFIG_WIFI_CHANNEL, WIFI_SECOND_CHAN_NONE));
-    } else {
-        ESP_ERROR_CHECK(esp_wifi_set_channel(CONFIG_WIFI_CHANNEL, WIFI_SECOND_CHAN_BELOW));
-    }
-#endif
+    ESP_ERROR_CHECK(esp_wifi_set_channel(PRESENCE_WIFI_CHANNEL, WIFI_SECOND_CHAN_NONE));
 
     /* Set fixed MAC address for sender identification */
     ESP_ERROR_CHECK(esp_wifi_set_mac(WIFI_IF_STA, CONFIG_CSI_SEND_MAC));
@@ -133,7 +106,7 @@ static void esp_now_init_config(esp_now_peer_info_t *peer)
     ESP_ERROR_CHECK(esp_now_add_peer(peer));
 
     esp_now_rate_config_t rate_config = {
-        .phymode = CONFIG_ESP_NOW_PHYMODE,
+        .phymode = PRESENCE_ESPNOW_PHY_MODE,
         .rate = CONFIG_ESP_NOW_RATE,
         .ersu = false,
         .dcm = false
@@ -156,7 +129,7 @@ void app_main(void)
 
     /* Initialize ESP-NOW with broadcast peer */
     esp_now_peer_info_t peer = {
-        .channel = CONFIG_WIFI_CHANNEL,
+        .channel = PRESENCE_WIFI_CHANNEL,
         .ifidx = WIFI_IF_STA,
         .encrypt = false,
         .peer_addr = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff},  // Broadcast
@@ -164,7 +137,7 @@ void app_main(void)
     esp_now_init_config(&peer);
 
     ESP_LOGI(TAG, "================ CSI SEND ================");
-    ESP_LOGI(TAG, "WiFi Channel: %d, Send Frequency: %d Hz", CONFIG_WIFI_CHANNEL, CONFIG_SEND_FREQUENCY);
+    ESP_LOGI(TAG, "WiFi Channel: %d (HT20), Send Frequency: %d Hz", PRESENCE_WIFI_CHANNEL, CONFIG_SEND_FREQUENCY);
     ESP_LOGI(TAG, "Sender MAC: " MACSTR, MAC2STR(CONFIG_CSI_SEND_MAC));
     ESP_LOGI(TAG, "Broadcasting ESP-NOW packets for CSI extraction...");
 

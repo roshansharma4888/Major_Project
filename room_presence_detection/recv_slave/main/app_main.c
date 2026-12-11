@@ -33,11 +33,11 @@
 
 #include "led_strip.h"
 #include "esp_radar.h"
+#include "../../presence_radio.h"
 
 static const char *TAG = "recv_slave";
 
 /* Configuration */
-#define CONFIG_WIFI_CHANNEL             11
 #define RADAR_BUFF_MAX_LEN              25
 
 /* Sender's MAC address - used for CSI filtering */
@@ -463,7 +463,9 @@ static void wifi_radar_init(void)
 {
     /* WiFi configuration */
     esp_radar_wifi_config_t wifi_config = ESP_RADAR_WIFI_CONFIG_DEFAULT();
-    wifi_config.channel = CONFIG_WIFI_CHANNEL;
+    wifi_config.channel = PRESENCE_WIFI_CHANNEL;
+    wifi_config.bandwidths.ghz_2g = PRESENCE_WIFI_BANDWIDTH;
+    wifi_config.second_chan = WIFI_SECOND_CHAN_NONE;
     
     /* CSI configuration */
     esp_radar_csi_config_t csi_config = ESP_RADAR_CSI_CONFIG_DEFAULT();
@@ -487,7 +489,7 @@ static void wifi_radar_init(void)
     
     /* Add master as ESP-NOW peer for sending reports */
     esp_now_peer_info_t peer = {
-        .channel = CONFIG_WIFI_CHANNEL,
+        .channel = PRESENCE_WIFI_CHANNEL,
         .ifidx = WIFI_IF_STA,
         .encrypt = false,
     };

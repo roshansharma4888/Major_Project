@@ -186,10 +186,11 @@ This multi-link voting reduces false positives from single-link noise.
 
 ## Configuration Options
 
+All four devices use 20 MHz Wi-Fi on channel 11. The shared channel and bandwidth settings are in [`presence_radio.h`](./presence_radio.h).
+
 ### WiFi Settings (in `recv_master_RX1/main/app_main.c`)
 
 ```c
-#define CONFIG_WIFI_CHANNEL     11          // Must match all devices
 #define CONFIG_AP_SSID          "RoomSensor" // WiFi hotspot name
 #define CONFIG_AP_PASSWORD      "12345678"   // WiFi password
 ```
@@ -197,7 +198,6 @@ This multi-link voting reduces false positives from single-link noise.
 ### Sender Settings (in `send_TX/main/app_main.c`)
 
 ```c
-#define CONFIG_WIFI_CHANNEL     11    // Must match receivers
 #define CONFIG_SEND_FREQUENCY   100   // Packets per second (Hz)
 ```
 

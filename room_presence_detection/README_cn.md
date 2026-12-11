@@ -186,10 +186,11 @@ idf.py -B build/rx3 -D IDF_TARGET=esp32s3 -D CONFIG_SLAVE_NODE_ID=2 -p /dev/ttyU
 
 ## 配置选项
 
+四台设备均使用信道 11 和 20 MHz 带宽。共享的信道和带宽设置位于 [`presence_radio.h`](./presence_radio.h)。
+
 ### WiFi 设置（在 `recv_master_RX1/main/app_main.c` 中）
 
 ```c
-#define CONFIG_WIFI_CHANNEL     11           // 必须与所有设备一致
 #define CONFIG_AP_SSID          "RoomSensor" // WiFi 热点名称
 #define CONFIG_AP_PASSWORD      "12345678"   // WiFi 密码
 ```
@@ -197,7 +198,6 @@ idf.py -B build/rx3 -D IDF_TARGET=esp32s3 -D CONFIG_SLAVE_NODE_ID=2 -p /dev/ttyU
 ### 发送端设置（在 `send_TX/main/app_main.c` 中）
 
 ```c
-#define CONFIG_WIFI_CHANNEL     11    // 必须与接收端一致
 #define CONFIG_SEND_FREQUENCY   100   // 每秒发送数据包数 (Hz)
 ```
 

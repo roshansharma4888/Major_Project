@@ -39,6 +39,7 @@
 
 #include "led_strip.h"
 #include "esp_radar.h"
+#include "../../presence_radio.h"
 
 static const char *TAG = "recv_master";
 
@@ -51,7 +52,6 @@ extern const uint8_t app_js_start[] asm("_binary_app_js_start");
 extern const uint8_t app_js_end[] asm("_binary_app_js_end");
 
 /* Configuration */
-#define CONFIG_WIFI_CHANNEL             11
 #define CONFIG_AP_SSID                  "RoomSensor"
 #define CONFIG_AP_PASSWORD              "12345678"
 #define CONFIG_AP_MAX_CONN              4
@@ -911,7 +911,7 @@ static void wifi_ap_init(void)
             .ssid = CONFIG_AP_SSID,
             .password = CONFIG_AP_PASSWORD,
             .ssid_len = strlen(CONFIG_AP_SSID),
-            .channel = CONFIG_WIFI_CHANNEL,
+            .channel = PRESENCE_WIFI_CHANNEL,
             .max_connection = CONFIG_AP_MAX_CONN,
             .authmode = WIFI_AUTH_WPA2_PSK,
         },
@@ -922,8 +922,13 @@ static void wifi_ap_init(void)
     ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
     ESP_ERROR_CHECK(esp_wifi_start());
     
-    /* Set STA channel same as AP */
-    ESP_ERROR_CHECK(esp_wifi_set_channel(CONFIG_WIFI_CHANNEL, WIFI_SECOND_CHAN_BELOW));
+    /* Use the same 20 MHz channel for dashboard clients and sensing traffic. */
+#if CONFIG_IDF_TARGET_ESP32C5
+    ESP_ERROR_CHECK(esp_wifi_set_band_mode(WIFI_BAND_MODE_2G_ONLY));
+#endif
+    ESP_ERROR_CHECK(esp_wifi_set_bandwidth(WIFI_IF_AP, PRESENCE_WIFI_BANDWIDTH));
+    ESP_ERROR_CHECK(esp_wifi_set_bandwidth(WIFI_IF_STA, PRESENCE_WIFI_BANDWIDTH));
+    ESP_ERROR_CHECK(esp_wifi_set_channel(PRESENCE_WIFI_CHANNEL, WIFI_SECOND_CHAN_NONE));
     ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
     
     /* Set fixed MAC for sender identification */
@@ -964,7 +969,7 @@ static void radar_init(void)
     
     /* Add broadcast peer */
     esp_now_peer_info_t peer = {
-        .channel = CONFIG_WIFI_CHANNEL,
+        .channel = PRESENCE_WIFI_CHANNEL,
         .ifidx = WIFI_IF_STA,
         .encrypt = false,
         .peer_addr = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff},
